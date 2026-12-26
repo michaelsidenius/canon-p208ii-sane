@@ -1,0 +1,63 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.release }}
+    env:
+      BUILD_DIR: /tmp/build
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates git pkg-config autoconf automake \
+            autoconf-archive autopoint gettext libtool python3 libusb-1.0-0-dev sane-utils dpkg-dev file
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: scripts/fetch-upstream.sh
+      - run: scripts/build.sh
+      - run: scripts/build.sh --sanitize
+      - run: tests/run.sh
+      - run: tests/test_install.sh
+      - name: Install the package
+        run: |
+          apt-get install -y "$BUILD_DIR"/dist/*.deb
+          p208-sane-run scanimage --version
+      - name: Name for the artifact
+        id: name
+        run: echo "release=$(. /etc/os-release && echo "$ID-$VERSION_ID")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: package-${{ steps.name.outputs.release }}
+          path: /tmp/build/dist/*.deb
+          if-no-files-found: error
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck cppcheck
+      - run: shellcheck scripts/*.sh tests/*.sh packaging/p208-sane-run
+      - run: >
+          cppcheck --quiet --enable=warning,style,performance,portability --inline-suppr --suppress=missingInclude
+          --suppress=missingIncludeSystem --error-exitcode=1 --std=c99 -Isrc -Itests src tests
+      - name: Search for secrets
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -fsSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  gitleaks.tar.gz" | sha256sum -c
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --no-banner .

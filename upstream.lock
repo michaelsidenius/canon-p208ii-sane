@@ -1,0 +1,6 @@
+# The exact version of sane-backends that patches/ belongs to.
+# Change it only together with the patches: see docs/maintenance.md.
+repository https://gitlab.com/sane-project/backends.git
+commit 1f7a438a919eb2715976e9d4328f58ccceaf2ef1
+date 2026-12-24
+version 1.4.0

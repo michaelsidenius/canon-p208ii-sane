@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Sidenius <2191937+michaelsidenius@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:51:06 +0100
+Subject: [PATCH] canon_dr: read the P-208 calibration settings from
+ canon_dr.conf
+
+"option p208-<name> <number>" before the "usb" line of the scanner. The names,
+ranges and defaults are in canon_dr-p208.c.
+---
+ backend/canon_dr.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/backend/canon_dr.c b/backend/canon_dr.c
+index a2eea57..5f22787 100644
+--- a/backend/canon_dr.c
++++ b/backend/canon_dr.c
+@@ -484,6 +484,7 @@ static int global_inquiry_length;
+ static int global_vpd_length;
+ static int global_tur_timeout;
+ static int global_tur_timeout_default = USB_PACKET_TIMEOUT/60; /* half second */
++static struct p208_settings global_p208;
+ static char global_vendor_name[9];
+ static char global_model_name[17];
+ static char global_version_name[5];
+@@ -789,6 +790,23 @@ sane_get_devices (const SANE_Device *** device_list, SANE_Bool local_only)
+                   global_tur_timeout = buf;
+               }
+ 
++              /* P-208 calibration: "p208-<name> <whole number>" */
++              else if (!strncmp (lp, "p208-", 5)) {
++
++                  char name[32], rest[2];
++                  long value;
++
++                  if (sscanf (lp + 5, "%31[a-z-] %ld %1[^#]", name, &value, rest) != 2
++                    || p208_set (&global_p208, name, value)) {
++                    DBG (1, "sane_get_devices: config option \"%s\" "
++                      "is unknown or out of range, ignoring!\n", lp);
++                    continue;
++                  }
++
++                  DBG (15, "sane_get_devices: setting \"p208-%s\" to %ld\n",
++                    name, value);
++              }
++
+               /* VENDOR: we ingest up to 8 bytes */
+               else if (!strncmp (lp, "vendor-name", 11) && isspace (lp[11])) {
+ 
+@@ -958,7 +976,7 @@ attach_one (const char *device_name, int connType)
+   s->inquiry_length = global_inquiry_length;
+   s->vpd_length = global_vpd_length;
+   s->tur_timeout = global_tur_timeout;
+-  p208_default_settings(&s->p208);
++  s->p208 = global_p208;
+ 
+   /* copy the device name */
+   strcpy (s->device_name, device_name);
+@@ -8391,6 +8409,7 @@ default_globals(void)
+   global_inquiry_length = INQUIRY_std_typ_len;
+   global_vpd_length = INQUIRY_vpd_typ_len;
+   global_tur_timeout = global_tur_timeout_default;
++  p208_default_settings(&global_p208);
+   global_vendor_name[0] = 0;
+   global_model_name[0] = 0;
+   global_version_name[0] = 0;

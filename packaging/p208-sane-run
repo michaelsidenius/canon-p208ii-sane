@@ -1,0 +1,31 @@
+#!/bin/sh
+# p208-sane-run - start a program with the Canon P-208II driver of canon-p208ii-sane.
+#
+# Usage: p208-sane-run <program> [argument ...]
+#   for example: p208-sane-run scanimage -L
+#
+# Only this program, and what it starts, uses the driver. Everything else on the
+# computer keeps the driver of the distribution.
+#
+# Environment:
+#   P208_SANE_LIB      folder with libsane-canon_dr.so.1
+#   P208_SANE_CONFIG   folder with dll.conf and canon_dr.conf
+#   Both have the folders used at installation as default.
+set -u
+default_lib='/usr/lib/canon-p208ii-sane'         # install.sh writes the folders
+default_conf='/etc/canon-p208ii-sane'            # that it used into these lines
+lib=${P208_SANE_LIB:-$default_lib}
+conf=${P208_SANE_CONFIG:-$default_conf}
+
+if [ $# -eq 0 ]; then
+    echo "usage: p208-sane-run <program> [argument ...]" >&2
+    exit 2
+fi
+if [ ! -r "$lib/libsane-canon_dr.so.1" ] || [ ! -r "$conf/canon_dr.conf" ]; then
+    echo "p208-sane-run: the driver is not installed in $lib and $conf" >&2
+    exit 127
+fi
+LD_LIBRARY_PATH=$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+SANE_CONFIG_DIR=$conf
+export LD_LIBRARY_PATH SANE_CONFIG_DIR
+exec "$@"

@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Sidenius <2191937+michaelsidenius@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:51:06 +0100
+Subject: [PATCH] canon_dr: leave out what a P-208 cannot do
+
+- It has no imprinter, so do not ask for one. The scanner rejects the question
+  and stalls the USB pipe, which then has to be cleared.
+- 400 dpi and the colour dropout options are not offered. After either of them a
+  P-208II rejected every command (sense key 5, code 26) until its power was cut.
+  Seen once each, on one scanner.
+---
+ backend/canon_dr.c | 14 +++++++++++---
+ backend/canon_dr.h |  2 ++
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/backend/canon_dr.c b/backend/canon_dr.c
+index 4aa78a9..5f359a5 100644
+--- a/backend/canon_dr.c
++++ b/backend/canon_dr.c
+@@ -1014,7 +1014,8 @@ attach_one (const char *device_name, int connType)
+   }
+ 
+   /* this detects imprinters if they are available */
+-  ret = init_imprinters (s);
++  if (!s->no_imprinter)
++    ret = init_imprinters (s);
+   if (ret != SANE_STATUS_GOOD) {
+     DBG (5, "attach_one: unable to init_imprinters, continuing\n");
+   }
+@@ -1671,6 +1672,13 @@ init_model (struct scanner *s)
+     s->ppl_mod = 8;
+     s->ccal_version = 3;
+     s->can_read_sensors = 1;
++    s->no_imprinter = 1;
++
++    /* the vpd offers these, but afterwards a P-208II rejects every command
++     * (sense 05/26) until its power is cut */
++    s->std_res_x[DPI_400] = 0;
++    s->std_res_y[DPI_400] = 0;
++    s->no_dropout = 1;
+   }
+ 
+   else if (strstr (s->model_name, "P-215")
+@@ -2887,7 +2895,7 @@ sane_get_option_descriptor (SANE_Handle handle, SANE_Int option)
+     opt->constraint.string_list = s->do_color_list;
+     opt->size = maxStringSize (opt->constraint.string_list);
+ 
+-    if (1){
++    if (!s->no_dropout){
+       opt->cap = SANE_CAP_SOFT_SELECT|SANE_CAP_SOFT_DETECT|SANE_CAP_ADVANCED;
+       if(s->u.mode == MODE_COLOR)
+         opt->cap |= SANE_CAP_INACTIVE;
+@@ -2915,7 +2923,7 @@ sane_get_option_descriptor (SANE_Handle handle, SANE_Int option)
+     opt->constraint.string_list = s->do_color_list;
+     opt->size = maxStringSize (opt->constraint.string_list);
+ 
+-    if (1){
++    if (!s->no_dropout){
+       opt->cap = SANE_CAP_SOFT_SELECT|SANE_CAP_SOFT_DETECT|SANE_CAP_ADVANCED;
+       if(s->u.mode == MODE_COLOR)
+         opt->cap |= SANE_CAP_INACTIVE;
+diff --git a/backend/canon_dr.h b/backend/canon_dr.h
+index 91c3626..27beab1 100644
+--- a/backend/canon_dr.h
++++ b/backend/canon_dr.h
+@@ -252,6 +252,8 @@ struct scanner
+   int has_pre_imprinter;
+   int has_post_imprinter;
+   int has_function_number;
++  int no_imprinter;      /* cannot have one: do not even ask */
++  int no_dropout;        /* single colour light locks the scanner */
+   int can_read_sensors;
+   int can_read_panel;
+   int can_write_panel;

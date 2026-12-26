@@ -1,0 +1,304 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Sidenius <2191937+michaelsidenius@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 19:51:06 +0100
+Subject: [PATCH] canon_dr: calibrate the P-208 with its own code
+
+The general calibration sets offset and gain of these scanners so that paper and
+pale print end at full white (SANE report 911). canon_dr-p208.c replaces it for
+them. This commit only connects it: one function to measure, one each for the
+coarse and the fine calibration, and one line where the image is corrected.
+---
+ backend/Makefile.am |   2 +-
+ backend/canon_dr.c  | 148 ++++++++++++++++++++++++++++++++++++++++++++
+ backend/canon_dr.h  |   8 +++
+ 3 files changed, 157 insertions(+), 1 deletion(-)
+
+diff --git a/backend/Makefile.am b/backend/Makefile.am
+index 1390bbf..e031d13 100644
+--- a/backend/Makefile.am
++++ b/backend/Makefile.am
+@@ -417,7 +417,7 @@ EXTRA_DIST += canon630u.conf.in
+ # TODO: Why are this distributed but not compiled?
+ EXTRA_DIST += canon630u-common.c lm9830.h
+ 
+-libcanon_dr_la_SOURCES = canon_dr.c canon_dr.h canon_dr-cmd.h
++libcanon_dr_la_SOURCES = canon_dr.c canon_dr.h canon_dr-cmd.h canon_dr-p208.c canon_dr-p208.h
+ libcanon_dr_la_CPPFLAGS = $(AM_CPPFLAGS) -DBACKEND_NAME=canon_dr
+ 
+ nodist_libsane_canon_dr_la_SOURCES = canon_dr-s.c
+diff --git a/backend/canon_dr.c b/backend/canon_dr.c
+index 5f359a5..a2eea57 100644
+--- a/backend/canon_dr.c
++++ b/backend/canon_dr.c
+@@ -416,6 +416,7 @@
+ #include "../include/sane/sanei_magic.h"
+ 
+ #include "canon_dr-cmd.h"
++#include "canon_dr-p208.h"
+ #include "canon_dr.h"
+ 
+ #define DEBUG 1
+@@ -957,6 +958,7 @@ attach_one (const char *device_name, int connType)
+   s->inquiry_length = global_inquiry_length;
+   s->vpd_length = global_vpd_length;
+   s->tur_timeout = global_tur_timeout;
++  p208_default_settings(&s->p208);
+ 
+   /* copy the device name */
+   strcpy (s->device_name, device_name);
+@@ -1673,6 +1675,7 @@ init_model (struct scanner *s)
+     s->ccal_version = 3;
+     s->can_read_sensors = 1;
+     s->no_imprinter = 1;
++    s->p208_cal = 1;
+ 
+     /* the vpd offers these, but afterwards a P-208II rejects every command
+      * (sense 05/26) until its power is cut */
+@@ -6710,6 +6713,8 @@ copy_simplex(struct scanner *s, unsigned char * buf, int len, int side)
+     }
+ 
+     /* apply calibration if we have it */
++    p208_table_apply(&s->p208_fine[side],line);
++
+     if(s->f_offset[side]){
+       DBG (17, "copy_simplex: apply offset\n");
+       for(j=0; j<s->s.valid_Bpl; j++){
+@@ -7203,6 +7208,7 @@ calibrate_AFE (struct scanner *s)
+   /*blast the existing fine cal data so reading code won't apply it*/
+   ret = offset_buffers(s,0);
+   ret = gain_buffers(s,0);
++  p208_forget(s);
+ 
+   /* need to tell it we want duplex */
+   ret = ssm_buffer(s);
+@@ -7218,6 +7224,13 @@ calibrate_AFE (struct scanner *s)
+     goto cleanup;
+   }
+ 
++  if(s->p208_cal){
++    ret = calibrate_p208_coarse(s,old_mode,lines);
++    if (ret != SANE_STATUS_GOOD)
++      goto cleanup;
++    goto finished;
++  }
++
+   /* first pass (black offset), lamp off, no offset/gain/exposure */
+   DBG (15, "calibrate_AFE: offset\n");
+ 
+@@ -7358,6 +7371,8 @@ calibrate_AFE (struct scanner *s)
+     goto cleanup;
+   }
+ 
++  finished:
++
+   /* log current cal type */
+   s->c_res = s->s.dpi_x;
+   s->c_mode = s->s.mode;
+@@ -7640,6 +7655,9 @@ calibrate_fine_src_scan (struct scanner *s)
+ 
+   DBG (10, "calibrate_fine_src_scan: start\n");
+ 
++  if(s->p208_cal)
++    lines = s->p208.fine_lines;
++
+   /* always cal with a short scan in duplex */
+   s->u.tl_y = 0;
+   s->u.br_y = lines * 1200 / s->u.dpi_y;
+@@ -7669,6 +7687,7 @@ calibrate_fine_src_scan (struct scanner *s)
+   /*blast the existing fine cal data so reading code won't apply it*/
+   ret = offset_buffers(s,0);
+   ret = gain_buffers(s,0);
++  p208_forget(s);
+ 
+   /* need to tell it we want duplex */
+   ret = ssm_buffer(s);
+@@ -7684,6 +7703,11 @@ calibrate_fine_src_scan (struct scanner *s)
+     goto cleanup;
+   }
+ 
++  if(s->p208_cal){
++    ret = calibrate_p208_fine(s,lines);
++    goto cleanup;
++  }
++
+   /* first pass (fine offset), lamp off */
+   DBG (15, "calibrate_fine_src_scan: offset\n");
+   ret = calibration_scan(s,0xff);
+@@ -7845,6 +7869,129 @@ calibrate_fine_dest_hw (struct scanner *s)
+   return ret;
+ }
+ 
++/*
++ * P-208: connects canon_dr-p208.c, which holds the actual calibration and
++ * knows nothing about scanner commands, to the functions in this file.
++ */
++struct p208_context
++{
++  struct scanner *s;
++  int lines;
++  SANE_Status status;
++};
++
++/* p208_measure_fn: set the front end, scan a few lines, report the levels */
++static int
++p208_measure (void *context, const struct p208_afe *afe, int lamp,
++  struct p208_levels *levels)
++{
++  struct p208_context *c = context;
++  struct scanner *s = c->s;
++  int side;
++
++  memcpy(s->c_gain, afe->gain, sizeof(s->c_gain));
++  memcpy(s->c_offset, afe->offset, sizeof(s->c_offset));
++  memcpy(s->c_exposure, afe->exposure, sizeof(s->c_exposure));
++
++  c->status = write_AFE(s);
++  if (c->status == SANE_STATUS_GOOD)
++    c->status = calibration_scan(s, lamp ? 0xfe : 0xff);
++  if (c->status != SANE_STATUS_GOOD)
++    return 1;
++
++  for(side=0;side<2;side++){
++    p208_read_levels(s->buffers[side], s->s.valid_Bpl, s->s.Bpl, c->lines,
++      side, levels);
++    DBG (15, "p208_measure: lamp %d side %d gain %d offset %d exposure %d %d %d"
++      " read %d..%d bright %d %d %d\n", lamp, side, afe->gain[side],
++      afe->offset[side], afe->exposure[side][0], afe->exposure[side][1],
++      afe->exposure[side][2], levels->low[side], levels->high[side],
++      levels->bright[side][0], levels->bright[side][1], levels->bright[side][2]);
++  }
++  return 0;
++}
++
++/* mode: the user's mode, calibration itself is always done in color */
++static SANE_Status
++calibrate_p208_coarse (struct scanner *s, int mode, int lines)
++{
++  struct p208_context c = { s, lines, SANE_STATUS_GOOD };
++  struct p208_afe afe;
++  enum p208_result result;
++  int side, scans;
++
++  result = p208_tune(&s->p208, s->s.dpi_x, mode != MODE_COLOR, p208_measure,
++    &c, &afe, &scans);
++
++  for(side=0;side<2;side++)
++    DBG (5, "calibrate_p208_coarse: side %d gain %d offset %d exposure %d %d %d\n",
++      side, afe.gain[side], afe.offset[side], afe.exposure[side][0],
++      afe.exposure[side][1], afe.exposure[side][2]);
++  DBG (5, "calibrate_p208_coarse: result %d after %d scans\n", result, scans);
++
++  if(result == P208_STOPPED)
++    return c.status;
++  if(result == P208_NO_LIGHT){
++    DBG (5, "calibrate_p208_coarse: ERROR: the lamp gives no light\n");
++    return SANE_STATUS_IO_ERROR;
++  }
++  return SANE_STATUS_GOOD;
++}
++
++/* expects the window to be set and the coarse calibration to be done */
++static SANE_Status
++calibrate_p208_fine (struct scanner *s, int lines)
++{
++  struct p208_table table[2];
++  SANE_Status ret = SANE_STATUS_GOOD;
++  int side, lamp, line;
++
++  /* s->p208_fine stays empty meanwhile, so that all scans here are raw */
++  memset(table,0,sizeof(table));
++  for(side=0;side<2;side++){
++    if(p208_table_init(&table[side], s->s.valid_Bpl)){
++      ret = SANE_STATUS_NO_MEM;
++      goto cleanup;
++    }
++  }
++
++  for(lamp=0;lamp<2;lamp++){
++    ret = calibration_scan(s, lamp ? 0xfe : 0xff);
++    if (ret != SANE_STATUS_GOOD) {
++      DBG (5, "calibrate_p208_fine: ERROR: cannot make calibration scan\n");
++      goto cleanup;
++    }
++    for(side=0;side<2;side++)
++      for(line=0;line<lines;line++)
++        p208_table_add(&table[side], lamp, s->buffers[side] + line*s->s.Bpl);
++  }
++
++  for(side=0;side<2;side++){
++    if(p208_table_finish(&table[side], s->p208.white)){
++      ret = SANE_STATUS_IO_ERROR;
++      goto cleanup;
++    }
++    DBG (5, "calibrate_p208_fine: side %d noise %d/100 levels over %d lines\n",
++      side, p208_table_noise(&table[side]), table[side].lines[1]);
++  }
++  memcpy(s->p208_fine, table, sizeof(table));
++  memset(table,0,sizeof(table));
++
++  cleanup:
++  for(side=0;side<2;side++)
++    p208_table_free(&table[side]);
++  return ret;
++}
++
++/* drops the fine calibration */
++static void
++p208_forget (struct scanner *s)
++{
++  int side;
++  for(side=0;side<2;side++)
++    p208_table_free(&s->p208_fine[side]);
++}
++
+ /*
+  * does a simple scan, ingests entire duplex image into buffers
+  */
+@@ -8167,6 +8314,7 @@ sane_close (SANE_Handle handle)
+   image_buffers(s,0);
+   offset_buffers(s,0);
+   gain_buffers(s,0);
++  p208_forget(s);
+   DBG (10, "sane_close: finish\n");
+ }
+ 
+diff --git a/backend/canon_dr.h b/backend/canon_dr.h
+index 27beab1..3ee8997 100644
+--- a/backend/canon_dr.h
++++ b/backend/canon_dr.h
+@@ -169,6 +169,7 @@ struct scanner
+   int padded_read;      /* some machines need extra 12 bytes on reads */
+   int tur_timeout;      /* some models are slow to wake up */
+   int vpd_length;       /* some models are particular about vpd size */
++  struct p208_settings p208; /* calibration settings, only used by the P-208 */
+ 
+   /* --------------------------------------------------------------------- */
+   /* immutable values which are set during inquiry probing of the scanner. */
+@@ -222,6 +223,7 @@ struct scanner
+   int need_ccal;     /* scanner needs software to help with afe calibration */
+   int ccal_version;  /* 0 in most scanners, 3 in newer ones */
+ 
++  int p208_cal;      /* use the calibration in canon_dr-p208.c */
+   int fcal_src;      /* where fine offset/gain calibration data comes from */
+   int fcal_dest;     /* where fine offset/gain calibration data is used */
+ 
+@@ -421,6 +423,9 @@ struct scanner
+   unsigned char * f_offset[2];
+   unsigned char * f_gain[2];
+ 
++  /* P-208 only, in place of f_offset and f_gain: see canon_dr-p208.h */
++  struct p208_table p208_fine[2];
++
+   /* --------------------------------------------------------------------- */
+   /* values which are set by scanning functions to keep track of pages, etc */
+   int started;
+@@ -711,6 +716,9 @@ static SANE_Status calibrate_fine_dest_hw(struct scanner *s);
+ 
+ static SANE_Status write_AFE (struct scanner *s);
+ static SANE_Status calibration_scan (struct scanner *s, int);
++static SANE_Status calibrate_p208_coarse (struct scanner *s, int mode, int lines);
++static SANE_Status calibrate_p208_fine (struct scanner *s, int lines);
++static void p208_forget (struct scanner *s);
+ 
+ static SANE_Status send_imprint_positioning(struct scanner* s, int is_postimprint, int enabled);
+ static SANE_Status send_imprint_specstring(struct scanner* s, int is_postimprint);
