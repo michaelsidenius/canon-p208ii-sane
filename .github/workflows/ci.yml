@@ -10,28 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        release: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
+        release: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04", "debian:12"]
     runs-on: ubuntu-latest
     container: ${{ matrix.release }}
     env:
       BUILD_DIR: /tmp/build
-      DEBIAN_FRONTEND: noninteractive
     steps:
-      - name: Install packages
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates git pkg-config autoconf automake \
-            autoconf-archive autopoint gettext libtool python3 libusb-1.0-0-dev sane-utils dpkg-dev file
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - run: scripts/fetch-upstream.sh
-      - run: scripts/build.sh
-      - run: scripts/build.sh --sanitize
-      - run: tests/run.sh
-      - run: tests/test_install.sh
-      - name: Install the package
-        run: |
-          apt-get install -y "$BUILD_DIR"/dist/*.deb
-          p208-sane-run scanimage --version
+      - run: scripts/test-on-clean-system.sh
       - name: Name for the artifact
         id: name
         run: echo "release=$(. /etc/os-release && echo "$ID-$VERSION_ID")" >> "$GITHUB_OUTPUT"
