@@ -46,7 +46,10 @@ while IFS= read -r line; do
         default_conf=*) printf 'default_conf=%s\n' "$(quoted "$CONFDIR")" ;;
         *) printf '%s\n' "$line" ;;
     esac
-done < "$ROOT/packaging/p208-sane-run" | install -m 755 -- /dev/stdin "$DESTDIR$program"
+done < "$ROOT/packaging/p208-sane-run" > "$DESTDIR$program.new"
+# Not "install /dev/stdin": the one of Ubuntu 26.04 cannot replace a file with what comes from a pipe.
+chmod 755 -- "$DESTDIR$program.new"
+mv -f -- "$DESTDIR$program.new" "$DESTDIR$program"
 
 for name in dll.conf canon_dr.conf; do
     if [ -e "$DESTDIR$CONFDIR/$name" ]; then

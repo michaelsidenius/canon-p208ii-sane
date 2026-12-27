@@ -13,3 +13,4 @@ First version, on SANE of 2026-12-24 (1.4.0 and later changes).
 - 400 dpi and colour dropout are not offered, because they locked the scanner.
 - A scanner unplugged during calibration ends the scan instead of hanging the program.
 - Installed beside the driver of the distribution; `p208-sane-run` starts a program with it.
+- `scripts/install.sh` can be run again on Ubuntu 26.04, whose `install` cannot replace a file with what comes from a pipe.
